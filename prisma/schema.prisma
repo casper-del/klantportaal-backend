@@ -1,0 +1,182 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Users (both admin and client users)
+model User {
+  id       String @id @default(cuid())
+  email    String @unique
+  password String
+  name     String
+  role     Role   @default(CLIENT)
+  
+  // Relations
+  adminProfile  AdminProfile?
+  clientProfile Client?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("users")
+}
+
+enum Role {
+  ADMIN
+  CLIENT
+}
+
+// Admin profiles
+model AdminProfile {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  permissions String[]
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("admin_profiles")
+}
+
+// Client companies
+model Client {
+  id          String  @id @default(cuid())
+  userId      String  @unique
+  user        User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  name        String
+  contactName String
+  lastSyncAt  DateTime?
+  
+  salesReps        SalesRep[]
+  invoices         Invoice[]
+  teamleaderConfig TeamleaderConfig?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("clients")
+}
+
+// Sales representatives
+model SalesRep {
+  id         String   @id @default(cuid())
+  clientId   String
+  client     Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  
+  name       String
+  email      String?
+  hireDate   DateTime
+  
+  isConnected      Boolean @default(false)
+  teamleaderUserId String?
+  
+  commissionRate Float @default(10.0)
+  
+  commissions Commission[]
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("sales_reps")
+}
+
+// Commission records
+model Commission {
+  id          String   @id @default(cuid())
+  salesRepId  String
+  salesRep    SalesRep @relation(fields: [salesRepId], references: [id], onDelete: Cascade)
+  
+  periodStart DateTime
+  periodEnd   DateTime
+  
+  revenue          Float
+  commissionAmount Float
+  
+  status CommissionStatus @default(PENDING)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@unique([salesRepId, periodStart])
+  @@map("commissions")
+}
+
+enum CommissionStatus {
+  PENDING
+  INVOICED
+  PAID
+}
+
+// Invoices
+model Invoice {
+  id       String @id @default(cuid())
+  clientId String
+  client   Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  
+  amount   Float
+  period   String
+  status   InvoiceStatus @default(PENDING)
+  
+  dueDate  DateTime
+  paidDate DateTime?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("invoices")
+}
+
+enum InvoiceStatus {
+  PENDING
+  SENT
+  PAID
+  OVERDUE
+}
+
+// Teamleader API configuration
+model TeamleaderConfig {
+  id        String @id @default(cuid())
+  clientId  String @unique
+  client    Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  
+  apiKey    String
+  subdomain String
+  isActive  Boolean @default(true)
+  
+  lastSyncAt    DateTime?
+  lastSyncError String?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("teamleader_configs")
+}
+
+// Activity logs
+model ActivityLog {
+  id          String @id @default(cuid())
+  
+  userId      String?
+  userEmail   String
+  action      String
+  description String?
+  
+  clientId    String?
+  entityType  String?
+  entityId    String?
+  
+  ipAddress   String?
+  userAgent   String?
+  metadata    Json?
+  
+  createdAt DateTime @default(now())
+  
+  @@map("activity_logs")
+}

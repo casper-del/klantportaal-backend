@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Klantportaal</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>.loading{opacity:.6;pointer-events:none}</style>
+</head>
+<body class="bg-gray-50">
+  <div id="app"></div>
+
+  <script>
+    const API_BASE = 'http://localhost:3001/api';
+
+    // --- App State ---
+    let state = {
+      token: localStorage.getItem('client_token'),
+      user: null,
+      view: 'login', // login | dashboard
+      isLoading: false,
+      error: null,
+      data: null // client dashboard payload
+    };
+
+    // --- Helpers ---
+    function money(v){
+      return new Intl.NumberFormat('nl-NL',{style:'currency',currency:'EUR',minimumFractionDigits:0}).format(v||0);
+    }
+    function fmtDate(d){
+      try{return new Date(d).toLocaleDateString('nl-NL')}catch{ return d }
+    }
+    async function api(endpoint, {method='GET', body=null, auth=true}={}){
+      const headers = {'Content-Type':'application/json'};
+      if(auth && state.token) headers['Authorization'] = `Bearer ${state.token}`;
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : null
+      });
+      const data = await res.json().catch(()=> ({}));
+      if(!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    // --- Auth ---
+    async function login(email, password){
+      try{
+        state.isLoading = true; render();
+        const r = await api('/auth/client/login', {method:'POST', body:{email,password}, auth:false});
+        state.token = r.token;
+        state.user  = r.user;
+        localStorage.setItem('client_token', r.token);
+        await loadDashboard();
+        state.view = 'dashboard';
+        state.error = null;
+      }catch(e){
+        state.error = e.message;
+      }finally{
+        state.isLoading=false; render();
+      }
+    }
+    function logout(){
+      state.token = null; state.user = null; state.data = null; state.view = 'login';
+      localStorage.removeItem('client_token'); render();
+    }
+
+    // --- Data ---
+    async function loadDashboard(){
+      try{
+        state.isLoading = true; render();
+        const data = await api('/client/dashboard');
+        state.data = data;
+      }catch(e){
+        state.error = e.message;
+      }finally{
+        state.isLoading=false; render();
+      }
+    }
+
+    // --- Teamleader ---
+    function openTlModal(){
+      const c = state.data;
+      const existing = c?.teamleaderConfig || {};
+      const modal = document.createElement('div');
+      modal.className = 'fixed inset-0 bg-black/50 flex items-center justify-center z-50';
+      modal.innerHTML = `
+        <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4">
+          <h2 class="text-2xl font-bold mb-4">Teamleader API instellen</h2>
+          <div class="space-y-3">
+            <div>
+              <label class="block text-sm font-medium mb-1">API Key</label>
+              <input id="tl_apiKey" type="password" class="w-full border rounded px-3 py-2" placeholder="plak hier je key" value="${existing.apiKey? '********' : ''}">
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Subdomain</label>
+              <input id="tl_subdomain" type="text" class="w-full border rounded px-3 py-2" placeholder="jouw-bedrijfsnaam" value="${existing.subdomain || ''}">
+              <p class="text-xs text-gray-500 mt-1">Voorbeeld: als je URL <em>bedrijf.teamleader.eu</em> is, vul in: <strong>bedrijf</strong></p>
+            </div>
+            <div class="bg-blue-50 p-3 rounded">
+              <p class="text-sm text-blue-800">Zo vind je je API key: Inloggen in Teamleader → Instellingen → Integraties → API key genereren.</p>
+            </div>
+          </div>
+          <div class="flex gap-2 mt-5">
+            <button id="tl_save" class="flex-1 bg-green-600 hover:bg-green-700 text-white py-2 rounded">Opslaan</button>
+            <button id="tl_cancel" class="px-4 py-2 border rounded">Annuleren</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      modal.querySelector('#tl_cancel').onclick = ()=> modal.remove();
+      modal.querySelector('#tl_save').onclick = async ()=>{
+        const apiKey = document.getElementById('tl_apiKey').value.trim();
+        const subdomain = document.getElementById('tl_subdomain').value.trim();
+        if(!apiKey || !subdomain){ alert('Vul API Key en Subdomain in.'); return; }
+        try{
+          state.isLoading = true; render();
+          await api('/client/teamleader/config', {method:'POST', body:{apiKey, subdomain}});
+          modal.remove();
+          alert('Teamleader is opgeslagen ✅');
+          await loadDashboard();
+        }catch(e){
+          alert('Fout: ' + e.message);
+        }finally{
+          state.isLoading=false; render();
+        }
+      };
+    }
+
+    async function syncTeamleader(){
+      try{
+        state.isLoading = true; render();
+        const r = await api('/client/teamleader/sync', {method:'POST'});
+        alert(`Sync klaar ✅\nGeüpdatet: ${r.synced?.length || 0}\nFouten: ${r.errors?.length || 0}`);
+        await loadDashboard();
+      }catch(e){
+        alert('Fout bij sync: ' + e.message);
+      }finally{
+        state.isLoading=false; render();
+      }
+    }
+
+    // --- Sales Reps ---
+    function openAddRep(){
+      const modal = document.createElement('div');
+      modal.className = 'fixed inset-0 bg-black/50 flex items-center justify-center z-50';
+      modal.innerHTML = `
+        <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4">
+          <h2 class="text-2xl font-bold mb-4">Sales Rep toevoegen</h2>
+          <div class="space-y-3">
+            <div>
+              <label class="block text-sm font-medium mb-1">Naam</label>
+              <input id="rep_name" type="text" class="w-full border rounded px-3 py-2" placeholder="Voornaam Achternaam">
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">E-mail (optioneel)</label>
+              <input id="rep_email" type="email" class="w-full border rounded px-3 py-2" placeholder="naam@bedrijf.nl">
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Startdatum</label>
+              <input id="rep_hire" type="date" class="w-full border rounded px-3 py-2">
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Omzet deze maand (€) (optioneel)</label>
+              <input id="rep_rev" type="number" class="w-full border rounded px-3 py-2" min="0" step="1" placeholder="0">
+            </div>
+            <div>
+              <label class="block text-sm font-medium mb-1">Commissie %</label>
+              <input id="rep_rate" type="number" class="w-full border rounded px-3 py-2" min="0" step="0.1" value="10">
+            </div>
+          </div>
+          <div class="flex gap-2 mt-5">
+            <button id="rep_save" class="flex-1 bg-green-600 hover:bg-green-700 text-white py-2 rounded">Opslaan</button>
+            <button id="rep_cancel" class="px-4 py-2 border rounded">Annuleren</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      modal.querySelector('#rep_cancel').onclick = ()=> modal.remove();
+      modal.querySelector('#rep_save').onclick = async ()=>{
+        const name = document.getElementById('rep_name').value.trim();
+        const email = document.getElementById('rep_email').value.trim();
+        const hireDate = document.getElementById('rep_hire').value;
+        const thisMonthRevenue = Number(document.getElementById('rep_rev').value || 0);
+        const commissionRate = Number(document.getElementById('rep_rate').value || 10);
+        if(!name || !hireDate){ alert('Naam en startdatum zijn verplicht.'); return; }
+        try{
+          state.isLoading = true; render();
+          await api('/client/salesreps', {method:'POST', body:{name, email, hireDate, thisMonthRevenue, commissionRate}});
+          modal.remove();
+          alert('Sales rep toegevoegd ✅');
+          await loadDashboard();
+        }catch(e){
+          alert('Fout: ' + e.message);
+        }finally{
+          state.isLoading=false; render();
+        }
+      };
+    }
+
+    // --- Facturen ---
+    async function generateInvoice(){
+      if(!confirm('Factuur genereren voor alle PENDING commissies van deze maand?')) return;
+      try{
+        state.isLoading=true; render();
+        const r = await api('/client/invoices/generate', {method:'POST'});
+        alert('Factuur aangemaakt ✅\nBedrag: ' + money(r.invoice.amount));
+        await loadDashboard();
+      }catch(e){
+        alert('Fout: ' + e.message);
+      }finally{
+        state.isLoading=false; render();
+      }
+    }
+
+    // --- Renders ---
+    function renderLogin(){
+      return `
+        <div class="min-h-screen flex items-center justify-center">
+          <div class="bg-white shadow rounded-xl p-8 w-full max-w-md">
+            <h1 class="text-2xl font-bold mb-2 text-center">Klantportaal</h1>
+            <p class="text-sm text-gray-600 text-center mb-6">Log in met je klantaccount</p>
+            ${state.error ? `<div class="bg-red-50 border border-red-200 text-red-800 text-sm p-3 rounded mb-4">${state.error}</div>` : ''}
+            <form onsubmit="handleLogin(event)" class="space-y-4">
+              <div>
+                <label class="block text-sm font-medium mb-1">E-mail</label>
+                <input id="email" type="email" required class="w-full border rounded px-3 py-2">
+              </div>
+              <div>
+                <label class="block text-sm font-medium mb-1">Wachtwoord</label>
+                <input id="password" type="password" required class="w-full border rounded px-3 py-2">
+              </div>
+              <button class="w-full bg-blue-600 hover:bg-blue-700 text-white py-2 rounded ${state.isLoading?'opacity-50':''}" ${state.isLoading?'disabled':''}>
+                ${state.isLoading ? 'Inloggen...' : 'Inloggen'}
+              </button>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+    function handleLogin(e){ e.preventDefault(); login(document.getElementById('email').value, document.getElementById('password').value); }
+
+    function renderDashboard(){
+      const c = state.data;
+      const reps = c?.salesReps || [];
+      const tlOk = !!c?.teamleaderConfig;
+      const monthRevenue = reps.reduce((sum,r)=> sum + (r.commissions||[]).reduce((s,m)=>s+m.revenue,0),0);
+      const monthCommission = reps.reduce((sum,r)=> sum + (r.commissions||[]).reduce((s,m)=>s+m.commissionAmount,0),0);
+      return `
+        <div class="${state.isLoading?'loading':''}">
+          <!-- Header -->
+          <div class="bg-white shadow">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex items-center justify-between">
+              <div>
+                <h1 class="text-2xl font-bold">${c?.name || 'Mijn bedrijf'}</h1>
+                <p class="text-sm text-gray-600">${c?.contactName || ''}</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="logout()" class="px-4 py-2 bg-red-600 text-white rounded">Uitloggen</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+            <!-- API status -->
+            <div class="bg-white rounded-lg shadow p-5 flex items-center justify-between">
+              <div>
+                <h2 class="text-lg font-semibold mb-1">Teamleader API</h2>
+                <p class="text-sm ${tlOk?'text-green-700':'text-orange-700'}">
+                  ${tlOk ? `✅ Verbonden met ${c.teamleaderConfig.subdomain}.teamleader.eu` : '⚠️ Nog niet geconfigureerd'}
+                </p>
+              </div>
+              <div class="flex gap-2">
+                <button onclick="openTlModal()" class="px-4 py-2 rounded ${tlOk?'bg-gray-800 hover:bg-black text-white':'bg-orange-600 hover:bg-orange-700 text-white'}">
+                  ${tlOk ? 'Instellingen' : 'Koppelen'}
+                </button>
+                <button onclick="syncTeamleader()" ${!tlOk?'disabled':''}
+                  class="px-4 py-2 rounded bg-blue-600 text-white hover:bg-blue-700 ${!tlOk?'opacity-50 cursor-not-allowed':''}">
+                  🔄 Sync Nu
+                </button>
+              </div>
+            </div>
+
+            <!-- KPI's -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+              <div class="bg-white rounded-lg shadow p-5">
+                <div class="text-sm text-gray-500">Omzet (deze maand)</div>
+                <div class="text-2xl font-bold text-blue-700">${money(monthRevenue)}</div>
+              </div>
+              <div class="bg-white rounded-lg shadow p-5">
+                <div class="text-sm text-gray-500">Commissie (deze maand)</div>
+                <div class="text-2xl font-bold text-emerald-700">${money(monthCommission)}</div>
+              </div>
+              <div class="bg-white rounded-lg shadow p-5">
+                <div class="text-sm text-gray-500">Sales reps</div>
+                <div class="text-2xl font-bold">${reps.length}</div>
+              </div>
+            </div>
+
+            <!-- Sales reps -->
+            <div class="bg-white rounded-lg shadow">
+              <div class="p-5 flex items-center justify-between">
+                <h3 class="text-lg font-semibold">Sales Reps</h3>
+                <button onclick="openAddRep()" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded">➕ Toevoegen</button>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-gray-200">
+                  <thead class="bg-gray-50">
+                    <tr>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Naam</th>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Omzet (mnd)</th>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Commissie</th>
+                      <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Sinds</th>
+                    </tr>
+                  </thead>
+                  <tbody class="bg-white divide-y divide-gray-200">
+                    ${reps.length===0 ? `
+                      <tr><td colspan="5" class="px-6 py-6 text-center text-gray-500">Nog geen reps. Voeg je eerste rep toe.</td></tr>
+                    ` : reps.map(rep=>{
+                      const rev = (rep.commissions||[]).reduce((s,m)=>s+m.revenue,0);
+                      const com = (rep.commissions||[]).reduce((s,m)=>s+m.commissionAmount,0);
+                      return `
+                        <tr>
+                          <td class="px-6 py-4">
+                            <div class="font-medium text-gray-900">${rep.name}</div>
+                            <div class="text-sm text-gray-500">${rep.email || ''}</div>
+                          </td>
+                          <td class="px-6 py-4">
+                            <span class="px-2 py-1 rounded text-xs ${rep.isConnected?'bg-green-100 text-green-800':'bg-gray-100 text-gray-800'}">
+                              ${rep.isConnected?'API':'Handmatig'}
+                            </span>
+                          </td>
+                          <td class="px-6 py-4">${money(rev)}</td>
+                          <td class="px-6 py-4">${money(com)}</td>
+                          <td class="px-6 py-4 text-gray-500">${fmtDate(rep.hireDate)}</td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Facturen -->
+            <div class="bg-white rounded-lg shadow p-5">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-lg font-semibold">Facturen</h3>
+                  <p class="text-sm text-gray-600">Genereer een factuur voor alle commissies van deze maand (status: PENDING)</p>
+                </div>
+                <button onclick="generateInvoice()" class="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded">
+                  🧾 Genereer Factuur
+                </button>
+              </div>
+              ${c?.invoices?.length ? `
+                <div class="mt-4 overflow-x-auto">
+                  <table class="min-w-full divide-y divide-gray-200">
+                    <thead class="bg-gray-50">
+                      <tr>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Periode</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Bedrag</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Vervaldatum</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody class="bg-white divide-y divide-gray-200">
+                      ${c.invoices.slice(0,5).map(inv=>`
+                        <tr>
+                          <td class="px-6 py-4">${inv.period}</td>
+                          <td class="px-6 py-4">${money(inv.amount)}</td>
+                          <td class="px-6 py-4">${fmtDate(inv.dueDate)}</td>
+                          <td class="px-6 py-4">
+                            <span class="px-2 py-1 rounded text-xs ${
+                              inv.status==='PAID' ? 'bg-green-100 text-green-800' :
+                              inv.status==='OVERDUE' ? 'bg-red-100 text-red-800' :
+                              'bg-yellow-100 text-yellow-800'
+                            }">
+                              ${inv.status==='PAID'?'Betaald':inv.status==='OVERDUE'?'Verlopen':'Openstaand'}
+                            </span>
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              ` : `<p class="text-sm text-gray-500 mt-3">Nog geen facturen.</p>`}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- Main render ---
+    function render(){
+      const el = document.getElementById('app');
+      if(state.view==='login' || !state.token || !state.user){
+        el.innerHTML = renderLogin(); return;
+      }
+      el.innerHTML = renderDashboard();
+      const root = document.body;
+      if(state.isLoading) root.classList.add('loading'); else root.classList.remove('loading');
+    }
+
+    // Auto init if token present
+    (async ()=>{
+      if(state.token){
+        try{
+          state.isLoading = true;
+          const payload = parseJwt(state.token);
+          state.user = { id: payload.userId, role: 'CLIENT' };
+          await loadDashboard();
+          state.view = 'dashboard';
+        }catch{ state.token=null; localStorage.removeItem('client_token'); }
+        finally{ state.isLoading=false; render(); }
+      } else {
+        render();
+      }
+    })();
+
+    function parseJwt (tkn) {
+      const base64Url = tkn.split('.')[1];
+      const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+      const jsonPayload = decodeURIComponent(atob(base64).split('').map(function(c) {
+          return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+      }).join(''));
+      return JSON.parse(jsonPayload);
+    }
+  </script>
+</body>
+</html>
